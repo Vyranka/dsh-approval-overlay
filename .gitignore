@@ -1,0 +1,6 @@
+# Local runtime and development artifacts
+*.log
+overlay-debug.flag
+node_modules/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,40 @@
+{
+  "name": "@local/dsh-approval-overlay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Show DSH tool approval requests in a native Windows overlay when the DSH Desktop window is not in the foreground.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "approval-format.js",
+    "notifications.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "helper/ApprovalOverlay.exe",
+    "helper/ApprovalOverlay.cs",
+    "helper/build.ps1",
+    "helper/HeaderLabelTests.cs",
+    "helper/test.ps1",
+    "tests/notifications.test.mjs",
+    "tests/approval-format.test.mjs"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
+  "os": [
+    "win32"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
