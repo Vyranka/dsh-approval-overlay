@@ -2,8 +2,12 @@
 
 面向 Windows 的 DSH Desktop 插件：DSH 窗口不在前台时，用原生桌面浮窗显示工具权限审批；DSH 在前台时继续使用页面内审批。插件同时处理任务完成提醒。
 
+当前版本：**v1.0.1** · [发行说明](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.1)
+
 ## 功能
 
+- **审批处理模式**：聊天输入框左下角、“在工作区内修改”右侧提供审批模式入口，手动审批（默认）、半手动审批、自动审批三选一；菜单向上展开，切换前有风险确认。模式是全局设置，插件详情页保留同步配置并持久化，不显示桌面顶部实时状态条。
+- **自动审批边界**：半手动审批只在当前根任务执行电脑操控工具时生效，自动审批只处理一次性工具权限审批；不会自动回答普通问题、CUA 会话授权或系统键鼠授权。
 - **前后台一致**：DSH 在前台使用原生页面审批；在后台时由浮窗接管。浮窗尚未回答时切回 DSH，浮窗关闭并把请求交回页面，同一请求不会同时保留两个回答入口。
 - **审批内容清晰**：状态条只显示 `工具·会话名`，子代理追加 `·子代理`；理由里重复的 `工具名 + JSON` 会被去掉，参数只展示一份，权限范围和必要说明保留；长内容可滚动。
 - **原生浮窗**：置顶显示，请求排队，一次只显示一个；播放默认提示音，不抢焦点；不接管 CUA、系统权限和 AskUserQuestion。
@@ -14,8 +18,9 @@
 ## 安装与使用
 
 1. 在 DSH 的「插件 / Plugins」页面添加本仓库的 `dsh-approval-overlay` 目录，或安装打包后的 bundle。
-2. 启用插件。DSH 在前台时使用页面内审批；DSH 后台时，审批请求出现在当前前台窗口所在显示器的右下角。
-3. 点击浮窗里的「允许一次」「拒绝」或「同类都允许」作答；如果先切回 DSH，本次请求改由页面内审批作答。
+2. 启用插件；在聊天输入框左下角或插件详情页选择审批处理模式（默认手动审批）。切到半手动审批或自动审批前会显示风险确认。
+3. DSH 在前台时使用页面内审批；DSH 后台时，审批请求出现在当前前台窗口所在显示器的右下角。
+4. 点击浮窗里的「允许一次」「拒绝」或「同类都允许」作答；如果先切回 DSH，本次请求改由页面内审批作答。
 
 要求 Windows 10/11 + DSH Desktop。
 
@@ -33,9 +38,15 @@ helper 需要 .NET Framework 的 `csc.exe`，Host 测试需要 Node.js。
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File dsh-approval-overlay/helper/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File dsh-approval-overlay/helper/test.ps1
+node dsh-approval-overlay/tests/automation.test.mjs
 node dsh-approval-overlay/tests/approval-format.test.mjs
 node dsh-approval-overlay/tests/notifications.test.mjs
 ```
+
+## 发行
+
+- [v1.0.1](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.1)：聊天输入框审批模式入口、风险确认与全局持久化；移除桌面顶部实时状态条；保留既有浮窗、提醒、聚合提醒、审计与无托盘行为。
+- [全部发行版](https://github.com/Vyranka/dsh-approval-overlay/releases)
 
 ## 文档
 
