@@ -1,17 +1,20 @@
 {
   "name": "@local/dsh-approval-overlay",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
-  "description": "Show DSH tool approval requests in a native Windows overlay when the DSH Desktop window is not in the foreground.",
+  "description": "Native Windows approval overlay, waiting-for-input reminders, and approval handling modes for DSH Desktop.",
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
+    "client.js",
+    "automation.js",
     "approval-format.js",
     "notifications.js",
     "cordis.patch.yml",
@@ -24,10 +27,15 @@
     "helper/HeaderLabelTests.cs",
     "helper/test.ps1",
     "tests/notifications.test.mjs",
-    "tests/approval-format.test.mjs"
+    "tests/approval-format.test.mjs",
+    "tests/automation.test.mjs"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.2"
+    "dsh": "^0.3.0-rc.4"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-typert-protocol": "^0.3.0-rc.4",
+    "@deepseek-ai/schemastery": ">=3.20.0 <4"
   },
   "os": [
     "win32"
@@ -35,6 +43,20 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-api-gateway",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
   }
 }

@@ -22,6 +22,12 @@ namespace DshApprovalOverlay
         public bool Subagent;
         public string SessionPath = "";
         public string SessionLabel = "";
+        public string Kind = "approval";
+        public string Status = "";
+        public string RequestId = "";
+        public string SessionId = "";
+        public string CallId = "";
+        public bool Silent;
     }
 
     internal sealed class CompletionNotice
@@ -32,6 +38,18 @@ namespace DshApprovalOverlay
         public string SessionPath = "";
         public string Status = "";
         public string Summary = "";
+    }
+
+    internal sealed class AutoNotice
+    {
+        public string Id = "";
+        public string Mode = "";
+        public string Tool = "";
+        public string Reason = "";
+        public string Summary = "";
+        public bool Subagent;
+        public string SessionLabel = "";
+        public string SessionPath = "";
     }
 
     internal static class Native
@@ -54,6 +72,35 @@ namespace DshApprovalOverlay
         [DllImport("user32.dll")]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int command);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowTextLength(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
@@ -73,6 +120,68 @@ namespace DshApprovalOverlay
             public RECT rcMonitor;
             public RECT rcWork;
             public uint dwFlags;
+        }
+
+        private static IntPtr WindowForProcess(int processId)
+        {
+            if (processId <= 0) return IntPtr.Zero;
+            try
+            {
+                Process process = Process.GetProcessById(processId);
+                IntPtr handle = process.MainWindowHandle;
+                if (handle != IntPtr.Zero && IsWindowVisible(handle)) return handle;
+            }
+            catch
+            {
+            }
+            return IntPtr.Zero;
+        }
+
+        private static IntPtr FallbackWindowForProcess(int processId)
+        {
+            if (processId <= 0) return IntPtr.Zero;
+            IntPtr best = IntPtr.Zero;
+            long bestArea = 0;
+            EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (!IsWindowVisible(hWnd)) return true;
+                if (GetWindowTextLength(hWnd) == 0) return true;
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pid != (uint)processId) return true;
+                RECT rect;
+                if (!GetWindowRect(hWnd, out rect)) return true;
+                long width = Math.Max(0, rect.Right - rect.Left);
+                long height = Math.Max(0, rect.Bottom - rect.Top);
+                long area = width * height;
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    best = hWnd;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return best;
+        }
+
+        public static bool ActivateDshWindow(int hostPid, int parentPid)
+        {
+            IntPtr target = WindowForProcess(parentPid);
+            if (target == IntPtr.Zero) target = WindowForProcess(hostPid);
+            if (target == IntPtr.Zero) target = FallbackWindowForProcess(parentPid);
+            if (target == IntPtr.Zero) target = FallbackWindowForProcess(hostPid);
+            if (target == IntPtr.Zero) return false;
+            try
+            {
+                if (IsIconic(target)) ShowWindow(target, 9);
+                else ShowWindow(target, 5);
+                BringWindowToTop(target);
+                return SetForegroundWindow(target);
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 
@@ -435,6 +544,7 @@ namespace DshApprovalOverlay
         private readonly ActionButton sameButton;
         private readonly ActionButton rejectButton;
         private readonly ActionButton allowButton;
+        private readonly ActionButton openButton;
         private readonly ToolTip toolTip;
         private readonly Font baseFont;
         private readonly Font headlineFont;
@@ -447,6 +557,7 @@ namespace DshApprovalOverlay
         private Point entranceTo;
         private bool completionMode;
         private bool completionPartial;
+        private bool autoMode;
         private bool hasDetail;
         private int queueCount;
         private bool allowClose;
@@ -582,6 +693,19 @@ namespace DshApprovalOverlay
             allowButton.Click += delegate { app.AnswerCurrent("allow"); };
             Controls.Add(allowButton);
 
+            openButton = new ActionButton(ActionButtonKind.Primary);
+            openButton.Text = "前往";
+            openButton.Font = buttonFont;
+            openButton.ApplyPalette(palette);
+            openButton.AccessibleName = "前往 DSH 查看";
+            openButton.Click += delegate { app.ActivateCurrentReminder(); };
+            Controls.Add(openButton);
+
+            Click += delegate { app.ActivateCurrentReminder(); };
+            reasonBox.MouseClick += delegate { app.ActivateCurrentReminder(); };
+            statusLabel.MouseClick += delegate { app.ActivateCurrentReminder(); };
+            metaLabel.MouseClick += delegate { app.ActivateCurrentReminder(); };
+
             toolTip = new ToolTip();
             toolTip.AutoPopDelay = 10000;
             toolTip.InitialDelay = 400;
@@ -696,13 +820,14 @@ namespace DshApprovalOverlay
             sameButton.ApplyPalette(palette);
             rejectButton.ApplyPalette(palette);
             allowButton.ApplyPalette(palette);
+            openButton.ApplyPalette(palette);
             ApplyModePalette();
             Invalidate();
         }
 
         private void ApplyModePalette()
         {
-            bool successMode = completionMode && !completionPartial;
+            bool successMode = autoMode || (completionMode && !completionPartial);
             Color stripFill = successMode ? palette.SuccessStripFill : palette.StripFill;
             Color stripText = successMode ? palette.SuccessStripText : palette.StripText;
             statusLabel.BackColor = stripFill;
@@ -735,6 +860,7 @@ namespace DshApprovalOverlay
             this.queueCount = queueCount;
             completionMode = false;
             completionPartial = false;
+            autoMode = false;
             summaryLabel.Text = "";
             RefreshTheme();
             Text = "DSH 权限请求";
@@ -753,11 +879,12 @@ namespace DshApprovalOverlay
             toolTip.SetToolTip(sameButton, string.Format("本聊天内所有 {0} 请求都允许；DSH 重启或插件重载后失效。", item.Tool));
 
             SetButtonsVisible(true);
+            openButton.Visible = false;
             SetButtonsEnabled(true);
             UpdateQueueText();
             ApplyModePalette();
             LayoutCard();
-            ShowWithEntranceAnimation();
+            ShowWithEntranceAnimation(true);
             Invalidate();
         }
 
@@ -768,6 +895,7 @@ namespace DshApprovalOverlay
             bool partial = notice != null && string.Equals(notice.Status, "partial", StringComparison.OrdinalIgnoreCase);
             completionMode = true;
             completionPartial = partial;
+            autoMode = false;
             summaryLabel.Text = NormalizeNewlines(notice == null ? "" : notice.Summary ?? "");
             RefreshTheme();
             Text = partial ? "DSH 任务部分失败" : "DSH 任务已完成";
@@ -781,10 +909,66 @@ namespace DshApprovalOverlay
             toolTip.SetToolTip(metaLabel, notice == null || string.IsNullOrEmpty(notice.SessionPath) ? metaLabel.Text : notice.SessionPath);
 
             SetButtonsVisible(false);
+            openButton.Visible = false;
             UpdateQueueText();
             ApplyModePalette();
             LayoutCard();
-            ShowWithEntranceAnimation();
+            ShowWithEntranceAnimation(true);
+            Invalidate();
+        }
+
+        public void PresentReminder(ApprovalItem item, int queueCount)
+        {
+            BeginPresentationUpdate();
+            this.queueCount = queueCount;
+            completionMode = false;
+            completionPartial = false;
+            autoMode = false;
+            summaryLabel.Text = "";
+            RefreshTheme();
+            Text = item.Kind == "approval-reminder" ? "DSH 审批提醒" : "DSH 等待选择/确认";
+            statusLabel.Text = string.IsNullOrEmpty(item.Status) ? "等待确认" : item.Status;
+            reasonBox.AccessibleName = item.Kind == "approval-reminder" ? "审批提醒" : "问题与选项";
+            reasonBox.Text = NormalizeNewlines(item.Reason ?? "");
+            detailBox.Text = "";
+            hasDetail = false;
+            detailBox.Visible = false;
+            metaLabel.Text = FormatHeaderLabel(item.Tool, item.SessionLabel, item.Subagent);
+            toolTip.SetToolTip(metaLabel, string.IsNullOrEmpty(item.SessionPath) ? item.SessionLabel : item.SessionPath);
+            SetButtonsVisible(false);
+            openButton.Visible = true;
+            openButton.Enabled = true;
+            UpdateQueueText();
+            ApplyModePalette();
+            LayoutCard();
+            ShowWithEntranceAnimation(!item.Silent);
+            Invalidate();
+        }
+
+        public void PresentAuto(AutoNotice notice)
+        {
+            BeginPresentationUpdate();
+            queueCount = 0;
+            completionMode = false;
+            completionPartial = false;
+            autoMode = true;
+            summaryLabel.Text = NormalizeNewlines(notice == null ? "" : notice.Summary ?? "");
+            RefreshTheme();
+            Text = "DSH 自动允许记录";
+            statusLabel.Text = "已自动允许";
+            reasonBox.AccessibleName = "自动允许记录";
+            reasonBox.Text = NormalizeNewlines(notice == null ? "" : notice.Reason ?? "");
+            hasDetail = false;
+            detailBox.Text = "";
+            detailBox.Visible = false;
+            metaLabel.Text = notice == null ? "" : FormatHeaderLabel(notice.Tool, notice.SessionLabel, notice.Subagent);
+            toolTip.SetToolTip(metaLabel, notice == null || string.IsNullOrEmpty(notice.SessionPath) ? metaLabel.Text : notice.SessionPath);
+            SetButtonsVisible(false);
+            openButton.Visible = false;
+            UpdateQueueText();
+            ApplyModePalette();
+            LayoutCard();
+            ShowWithEntranceAnimation(false);
             Invalidate();
         }
 
@@ -807,7 +991,7 @@ namespace DshApprovalOverlay
             allowButton.Visible = visible;
         }
 
-        private void ShowWithEntranceAnimation()
+        private void ShowWithEntranceAnimation(bool playSound)
         {
             entranceTo = Location;
             entranceFrom = new Point(Location.X + S(SlideOffsetX), Location.Y + S(SlideOffsetY));
@@ -820,8 +1004,11 @@ namespace DshApprovalOverlay
             entranceClock.Start();
             entranceTimer.Start();
             soundTimer.Stop();
-            soundTimer.Interval = SoundDelayMs;
-            soundTimer.Start();
+            if (playSound)
+            {
+                soundTimer.Interval = SoundDelayMs;
+                soundTimer.Start();
+            }
         }
 
         private void TickEntranceAnimation()
@@ -869,7 +1056,7 @@ namespace DshApprovalOverlay
 
         private void UpdateQueueText()
         {
-            bool show = !completionMode && queueCount > 1;
+            bool show = !completionMode && !autoMode && queueCount > 1;
             queueLabel.Text = show ? string.Format("另有 {0} 个等待", queueCount - 1) : "";
             queueLabel.Visible = show;
         }
@@ -894,7 +1081,7 @@ namespace DshApprovalOverlay
             statusLabel.Bounds = new Rectangle(left, top, statusWidth, labelHeight);
 
             int queueWidth = 0;
-            bool hasQueue = !completionMode && queueCount > 1;
+            bool hasQueue = !completionMode && !autoMode && queueCount > 1;
             if (hasQueue && queueLabel.Text.Length > 0)
             {
                 queueWidth = Math.Max(1, TextRenderer.MeasureText(queueLabel.Text, baseFont).Width + S(2));
@@ -934,13 +1121,14 @@ namespace DshApprovalOverlay
 
             int summaryHeight = 0;
             int summaryTop = bodyTop + reasonHeight;
-            if (completionMode && !string.IsNullOrEmpty(summaryLabel.Text))
+            bool transientMode = completionMode || autoMode;
+            if (transientMode && !string.IsNullOrEmpty(summaryLabel.Text))
             {
                 summaryTop = bodyTop + reasonHeight + (reasonHeight > 0 ? S(BodyGap) : 0);
                 summaryHeight = MeasureTextHeight(summaryLabel.Text, baseFont, contentWidth, 0);
                 summaryLabel.Bounds = new Rectangle(pad, summaryTop, contentWidth, summaryHeight);
             }
-            summaryLabel.Visible = completionMode && summaryHeight > 0;
+            summaryLabel.Visible = transientMode && summaryHeight > 0;
 
             int detailHeight = 0;
             if (hasDetail)
@@ -954,7 +1142,7 @@ namespace DshApprovalOverlay
 
             int actionTop = 0;
             int cardHeight;
-            if (completionMode)
+            if (transientMode)
             {
                 if (summaryHeight > 0)
                 {
@@ -982,7 +1170,7 @@ namespace DshApprovalOverlay
 
             LayoutHeader();
 
-            if (!completionMode)
+            if (!transientMode)
             {
                 int buttonHeight = S(ButtonHeight);
                 int linkTextWidth = TextRenderer.MeasureText(sameButton.Text, baseFont).Width;
@@ -992,6 +1180,9 @@ namespace DshApprovalOverlay
                 int allowWidth = Math.Max(S(68), TextRenderer.MeasureText(allowButton.Text, buttonFont).Width + S(28));
                 allowButton.Bounds = new Rectangle(cardWidth - pad - allowWidth, actionTop, allowWidth, buttonHeight);
                 rejectButton.Bounds = new Rectangle(allowButton.Left - S(8) - rejectWidth, actionTop, rejectWidth, buttonHeight);
+
+                int openWidth = Math.Max(S(68), TextRenderer.MeasureText(openButton.Text, buttonFont).Width + S(28));
+                openButton.Bounds = new Rectangle(cardWidth - pad - openWidth, actionTop, openWidth, buttonHeight);
             }
 
             PositionOnForegroundMonitor();
@@ -1037,7 +1228,7 @@ namespace DshApprovalOverlay
             base.OnPaint(e);
             if (palette == null) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            bool successMode = completionMode && !completionPartial;
+            bool successMode = autoMode || (completionMode && !completionPartial);
             Color stripFill = successMode ? palette.SuccessStripFill : palette.StripFill;
             Color stripText = successMode ? palette.SuccessStripText : palette.StripText;
             Color borderColor = successMode ? palette.SuccessBorder : palette.Border;
@@ -1066,10 +1257,14 @@ namespace DshApprovalOverlay
     {
         private const int CompletionDisplayMs = 4500;
         private const int MaxCompletionQueue = 5;
+        private const int AutoDisplayMs = 3500;
+        private const int MaxAutoQueue = 8;
 
         private readonly List<ApprovalItem> items = new List<ApprovalItem>();
         private readonly List<CompletionNotice> completions = new List<CompletionNotice>();
+        private readonly List<AutoNotice> autos = new List<AutoNotice>();
         private readonly System.Windows.Forms.Timer completionTimer;
+        private readonly System.Windows.Forms.Timer autoTimer;
         private readonly OverlayForm form;
         private readonly Control marshal;
         private readonly StreamWriter writer;
@@ -1079,6 +1274,8 @@ namespace DshApprovalOverlay
         private readonly object writeLock = new object();
         private bool exiting;
         private bool showingCompletion;
+        private bool showingAuto;
+        private DateTime lastReminderActivation = DateTime.MinValue;
 
         public OverlayApplication(int hostPid, int parentPid, StreamWriter writer)
         {
@@ -1096,6 +1293,9 @@ namespace DshApprovalOverlay
             completionTimer = new System.Windows.Forms.Timer();
             completionTimer.Interval = CompletionDisplayMs;
             completionTimer.Tick += delegate { OnCompletionTimeout(); };
+            autoTimer = new System.Windows.Forms.Timer();
+            autoTimer.Interval = AutoDisplayMs;
+            autoTimer.Tick += delegate { OnAutoTimeout(); };
 
             Send(new Dictionary<string, object>
             {
@@ -1168,6 +1368,7 @@ namespace DshApprovalOverlay
         public void AnswerCurrent(string decision)
         {
             if (items.Count == 0) return;
+            if (IsReminderItem(items[0])) return;
             if (!form.ButtonsEnabled) return;
             ApprovalItem item = items[0];
             form.SetButtonsEnabled(false);
@@ -1179,6 +1380,32 @@ namespace DshApprovalOverlay
             });
             items.RemoveAt(0);
             UpdateDisplay();
+        }
+
+        public void ActivateCurrentReminder()
+        {
+            if ((DateTime.UtcNow - lastReminderActivation).TotalMilliseconds < 600) return;
+            if (items.Count == 0) return;
+            ApprovalItem item = items[0];
+            if (!IsReminderItem(item)) return;
+            lastReminderActivation = DateTime.UtcNow;
+            items.RemoveAt(0);
+            Native.ActivateDshWindow(hostPid, parentPid);
+            Send(new Dictionary<string, object>
+            {
+                { "type", "view" },
+                { "id", item.Id },
+                { "kind", item.Kind },
+                { "requestId", item.RequestId },
+                { "sessionId", item.SessionId },
+                { "callId", item.CallId }
+            });
+            UpdateDisplay();
+        }
+
+        private static bool IsReminderItem(ApprovalItem item)
+        {
+            return item != null && (item.Kind == "prompt" || item.Kind == "approval-reminder");
         }
 
         private void HandleMessage(Dictionary<string, object> message)
@@ -1198,6 +1425,12 @@ namespace DshApprovalOverlay
                     break;
                 case "complete":
                     AddCompletion(message);
+                    break;
+                case "remind":
+                    AddReminder(message);
+                    break;
+                case "auto":
+                    AddAuto(message);
                     break;
                 case "shutdown":
                     Shutdown();
@@ -1258,6 +1491,7 @@ namespace DshApprovalOverlay
             item.Subagent = GetBool(message, "subagent");
             item.SessionPath = GetString(message, "sessionPath");
             item.SessionLabel = GetString(message, "sessionLabel");
+            item.Kind = "approval";
 
             bool wasEmpty = items.Count == 0;
             items.Add(item);
@@ -1270,6 +1504,54 @@ namespace DshApprovalOverlay
             {
                 form.UpdateQueueCount(items.Count);
             }
+        }
+
+        private void AddReminder(Dictionary<string, object> message)
+        {
+            string id = GetString(message, "id");
+            if (id.Length == 0) return;
+            for (int index = 0; index < items.Count; index++)
+            {
+                if (items[index].Id == id) return;
+            }
+            ApprovalItem item = new ApprovalItem();
+            item.Id = id;
+            item.Kind = GetString(message, "kind");
+            if (item.Kind != "approval-reminder") item.Kind = "prompt";
+            item.Status = GetString(message, "status");
+            if (item.Status.Length == 0) item.Status = item.Kind == "approval-reminder" ? "等待审批" : "等待确认";
+            item.Tool = GetString(message, "tool");
+            item.Reason = GetString(message, "reason");
+            item.Subagent = GetBool(message, "subagent");
+            item.SessionPath = GetString(message, "sessionPath");
+            item.SessionLabel = GetString(message, "sessionLabel");
+            item.RequestId = GetString(message, "requestId");
+            item.SessionId = GetString(message, "sessionId");
+            item.CallId = GetString(message, "callId");
+            item.Silent = GetBool(message, "silent");
+
+            bool wasEmpty = items.Count == 0;
+            items.Add(item);
+            if (wasEmpty) UpdateDisplay();
+            else if (!showingCompletion && !showingAuto) form.UpdateQueueCount(items.Count);
+        }
+
+        private void AddAuto(Dictionary<string, object> message)
+        {
+            string id = GetString(message, "id");
+            if (id.Length == 0) return;
+            AutoNotice notice = new AutoNotice();
+            notice.Id = id;
+            notice.Mode = GetString(message, "mode");
+            notice.Tool = GetString(message, "tool");
+            notice.Reason = GetString(message, "reason");
+            notice.Summary = GetString(message, "summary");
+            notice.Subagent = GetBool(message, "subagent");
+            notice.SessionLabel = GetString(message, "sessionLabel");
+            notice.SessionPath = GetString(message, "sessionPath");
+            while (autos.Count >= MaxAutoQueue) autos.RemoveAt(0);
+            autos.Add(notice);
+            if (items.Count == 0 && !showingCompletion && !showingAuto) UpdateDisplay();
         }
 
         private void CancelItem(string id)
@@ -1319,13 +1601,22 @@ namespace DshApprovalOverlay
             UpdateDisplay();
         }
 
+        private void OnAutoTimeout()
+        {
+            if (exiting || !showingAuto) return;
+            showingAuto = false;
+            UpdateDisplay();
+        }
+
         private void ShowNextCompletion()
         {
             if (completions.Count == 0)
             {
-                form.Hide();
+                UpdateDisplay();
                 return;
             }
+            autoTimer.Stop();
+            showingAuto = false;
             CompletionNotice notice = completions[0];
             completions.RemoveAt(0);
             showingCompletion = true;
@@ -1335,20 +1626,47 @@ namespace DshApprovalOverlay
             completionTimer.Start();
         }
 
+        private void ShowNextAuto()
+        {
+            if (autos.Count == 0)
+            {
+                form.Hide();
+                return;
+            }
+            AutoNotice notice = autos[0];
+            autos.RemoveAt(0);
+            showingAuto = true;
+            form.PresentAuto(notice);
+            autoTimer.Stop();
+            autoTimer.Interval = AutoDisplayMs;
+            autoTimer.Start();
+        }
+
         private void UpdateDisplay()
         {
             if (exiting) return;
             if (items.Count > 0)
             {
                 completionTimer.Stop();
+                autoTimer.Stop();
                 showingCompletion = false;
-                form.Present(items[0], items.Count);
+                showingAuto = false;
+                if (IsReminderItem(items[0])) form.PresentReminder(items[0], items.Count);
+                else form.Present(items[0], items.Count);
                 return;
             }
             if (showingCompletion) return;
             if (completions.Count > 0)
             {
+                autoTimer.Stop();
+                showingAuto = false;
                 ShowNextCompletion();
+                return;
+            }
+            if (showingAuto) return;
+            if (autos.Count > 0)
+            {
+                ShowNextAuto();
                 return;
             }
             form.Hide();
@@ -1362,6 +1680,8 @@ namespace DshApprovalOverlay
             {
                 completionTimer.Stop();
                 completionTimer.Dispose();
+                autoTimer.Stop();
+                autoTimer.Dispose();
             }
             catch
             {

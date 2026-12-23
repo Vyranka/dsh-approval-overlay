@@ -26,6 +26,14 @@ foreach ($forbidden in @('CS_DROPSHADOW')) {
 }
 Write-Host 'border source guard: passed'
 
+foreach ($forbidden in @('ModeBarForm', 'SwitchToManualFromBar', 'DSH 审批处理模式')) {
+  if ($helperText.Contains($forbidden)) {
+    Write-Host "top bar source guard failed: found $forbidden"
+    exit 1
+  }
+}
+Write-Host 'top bar source guard: passed'
+
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $references = @(
   'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.dll',

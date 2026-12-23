@@ -31,7 +31,7 @@ namespace DshApprovalOverlay
             Check("no tool", "", "插件制作", false, "插件制作");
             Check("empty", "", "", false, "");
             Check("long tool and session subagent", "plugin_manager", "dsh-approval-overlay", true, "plugin_manager·dsh-approval-overlay·子代理");
-            Console.WriteLine("helper header tests: passed " + passed + ", failed " + failed);
+            Console.WriteLine("helper label tests: passed " + passed + ", failed " + failed);
             return failed == 0 ? 0 : 1;
         }
     }

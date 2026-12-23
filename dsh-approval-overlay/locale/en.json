@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Approval overlay",
-    "description": "When the DSH Desktop window is not in the foreground, tool approval requests appear in a native floating window at the bottom-right of the monitor with the foreground window, with a default sound. Allow once, reject, or auto-allow later requests from the same tool in the same chat; auto-allow can be revoked from the system tray. The overlay does not take focus. While a DSH Desktop window is in front, the in-page approval is used; DSH in a browser counts as not in the foreground. Windows 10/11 DSH Desktop only."
+    "description": "When the DSH Desktop window is not in the foreground, tool approval requests appear in a native floating window at the bottom-right of the monitor with the foreground window, with a default sound. Use manual approval, semi-manual approval (auto-allow one-shot tool approvals only while controlling the computer and manual otherwise), or auto approval. Automatic modes affect only the current request and never change global security policy or permanent permissions. Approval mode can also be changed from the bottom-left of the chat composer. Reminders also appear when DSH waits for you through its standard choice, confirmation, clarification, or answer interactions. No system tray icon is added and nothing is spoken. Windows 10/11 DSH Desktop only."
   }
 }

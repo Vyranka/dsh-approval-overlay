@@ -8,12 +8,28 @@
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import readline from 'node:readline'
+import z from '@deepseek-ai/schemastery'
+import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { removeDuplicatedToolArguments } from './approval-format.js'
+import {
+  APPROVAL_MODES,
+  autoModeLabel,
+  autoModeAtArrival,
+  autoNoticeText,
+  buildAuditRecord,
+  describeQuestionRequest,
+  isComputerUseTool,
+  isViewingTarget,
+  normalizeApprovalMode,
+  redactForLog,
+  summarizeApprovalArguments,
+  targetSessionIds,
+} from './automation.js'
 import {
   completionNoticeFor,
   describeTaskGroup,
@@ -34,6 +50,46 @@ const GROUP_QUIET_MS = 300
 const RESTART_BACKOFF_MS = 5000
 const MAX_REASON_CHARS = 1600
 const MAX_ARGUMENT_CHARS = 20000
+const AUDIT_LOG_PATH = join(STAGE_ROOT, 'auto-approvals.jsonl')
+const AUDIT_LOG_MAX_BYTES = 2 * 1024 * 1024
+const MAX_PRESENCE_AGE_MS = 5 * 60 * 1000
+
+export const Config = z.object({
+  approvalMode: z.union([
+    z.const(APPROVAL_MODES.manual),
+    z.const(APPROVAL_MODES.computer),
+    z.const(APPROVAL_MODES.all),
+  ]).default(APPROVAL_MODES.manual).volatile(),
+})
+
+const TYPERT_REMOTE_MARKER = '@deepseek-ai/dsh-typert-protocol/remote-methods'
+
+/**
+ * The Browser half reports the active task and receives "open this task"
+ * commands over the ordinary Typert Remote channel. The Host serves this one
+ * method through the gateway's SRC fallback, while the Client mounts a strict
+ * descriptor carrying the same signature.
+ */
+class OverlayPresenceBridge extends TypertRemoteService {
+  constructor(ctx, handler) {
+    super(ctx, 'approvalOverlayBridge')
+    this.handler = handler
+  }
+
+  presence(payload) {
+    return this.handler(payload)
+  }
+}
+
+Object.defineProperty(OverlayPresenceBridge.prototype, TYPERT_REMOTE_MARKER, {
+  configurable: true,
+  value: Object.freeze({
+    version: 1,
+    methods: Object.freeze([
+      Object.freeze({ method: 'presence', invocation: Object.freeze({ kind: 'direct' }) }),
+    ]),
+  }),
+})
 
 function debug(...parts) {
   try {
@@ -131,10 +187,10 @@ function formatArguments(parsed) {
 }
 
 function toolCallArguments(req) {
-  if (!req.callId) return { raw: '', detail: '' }
+  if (!req.callId) return { raw: '', detail: '', parsed: undefined }
   try {
     const session = req.agent.session
-    if (!session || typeof session.snapshotEvents !== 'function') return { raw: '', detail: '' }
+    if (!session || typeof session.snapshotEvents !== 'function') return { raw: '', detail: '', parsed: undefined }
     const events = session.snapshotEvents()
     const start = Math.max(0, events.length - 3000)
     for (let index = events.length - 1; index >= start; index--) {
@@ -142,20 +198,21 @@ function toolCallArguments(req) {
       if (!event || event.type !== 'tool/call') continue
       if (!event.data || event.data.callId !== req.callId) continue
       const raw = event.data.arguments
-      if (typeof raw !== 'string' || !raw) return { raw: '', detail: '' }
+      if (typeof raw !== 'string' || !raw) return { raw: '', detail: '', parsed: undefined }
       try {
-        return { raw, detail: clip(formatArguments(JSON.parse(raw)), MAX_ARGUMENT_CHARS) }
+        const parsed = JSON.parse(raw)
+        return { raw, detail: clip(formatArguments(parsed), MAX_ARGUMENT_CHARS), parsed }
       } catch {
-        return { raw, detail: clip(raw, MAX_ARGUMENT_CHARS) }
+        return { raw, detail: clip(raw, MAX_ARGUMENT_CHARS), parsed: undefined }
       }
     }
   } catch (error) {
     debug('lookup tool call failed', String(error))
   }
-  return { raw: '', detail: '' }
+  return { raw: '', detail: '', parsed: undefined }
 }
 
-export function apply(ctx) {
+export function apply(ctx, config) {
   // DSH Desktop 的 Host 进程是 Electron 的 Node 模式子进程；不同版本的
   // DSH_PROFILE 未必传到 Host 进程，因此以 Windows + Electron 为准。
   const isDesktopHost = process.env.DSH_PROFILE === 'desktop' || Boolean(process.versions.electron)
@@ -196,6 +253,14 @@ export function apply(ctx) {
   const taskGroups = new Map()
   const childRunRoots = new Map()
   const sessionCache = new Map()
+  const activeComputerUseCalls = new Map()
+  const activeComputerUseRoots = new Map()
+  const reminders = new Map()
+  const presences = new Map()
+  let pendingNavigation = null
+  let runtimeMode = normalizeApprovalMode(config && config.approvalMode ? config.approvalMode.get() : undefined)
+  let visibilitySyncRunning = false
+  let visibilitySyncAgain = false
 
   function nextId(prefix) {
     sequence += 1
@@ -213,6 +278,288 @@ export function apply(ctx) {
       debug('send to helper failed', String(error))
       return false
     }
+  }
+
+  function configuredApprovalMode() {
+    try {
+      return normalizeApprovalMode(config && config.approvalMode ? config.approvalMode.get() : runtimeMode)
+    } catch {
+      return runtimeMode
+    }
+  }
+
+  function syncModeFromConfig() {
+    const next = configuredApprovalMode()
+    if (next === runtimeMode) return
+    runtimeMode = next
+    debug('approval mode changed', { mode: runtimeMode })
+  }
+
+  function computerUseActiveForRoot(rootId) {
+    return (activeComputerUseRoots.get(String(rootId)) || 0) > 0
+  }
+
+  function enterComputerUse(callId, rootId) {
+    const call = String(callId || '')
+    const root = String(rootId || '')
+    if (!call || !root || activeComputerUseCalls.has(call)) return false
+    activeComputerUseCalls.set(call, root)
+    activeComputerUseRoots.set(root, (activeComputerUseRoots.get(root) || 0) + 1)
+    return true
+  }
+
+  function leaveComputerUse(callId) {
+    const call = String(callId || '')
+    const root = activeComputerUseCalls.get(call)
+    if (!root) return false
+    activeComputerUseCalls.delete(call)
+    const next = (activeComputerUseRoots.get(root) || 0) - 1
+    if (next > 0) activeComputerUseRoots.set(root, next)
+    else activeComputerUseRoots.delete(root)
+    return true
+  }
+
+  function writeAudit(entry) {
+    try {
+      mkdirSync(STAGE_ROOT, { recursive: true })
+      try {
+        if (existsSync(AUDIT_LOG_PATH) && statSync(AUDIT_LOG_PATH).size >= AUDIT_LOG_MAX_BYTES) {
+          const previous = `${AUDIT_LOG_PATH}.1`
+          if (existsSync(previous)) unlinkSync(previous)
+          renameSync(AUDIT_LOG_PATH, previous)
+        }
+      } catch { /* rotation is best-effort */ }
+      const record = buildAuditRecord(entry)
+      appendFileSync(AUDIT_LOG_PATH, `${JSON.stringify(record)}\n`, 'utf8')
+      debug('automatic approval logged', { tool: record.tool, mode: record.mode, sessionId: record.sessionId })
+    } catch (error) {
+      debug('audit log write failed', String(error && error.stack ? error.stack : error))
+    }
+  }
+
+  function sendAutoRecord(mode, root, toolName) {
+    const id = nextId('a')
+    const tool = String(toolName || '工具')
+    if (!ensureHelper()) {
+      debug('auto-approval notice skipped: helper unavailable', { id, tool })
+      return
+    }
+    const message = {
+      type: 'auto',
+      id,
+      mode,
+      tool,
+      reason: autoNoticeText(mode, tool),
+      summary: '仅本次有效，未修改 DSH 权限',
+      subagent: Boolean(root.subagent),
+      sessionPath: typeof root.cwd === 'string' ? root.cwd : '',
+      sessionLabel: root.cwd ? basename(root.cwd) : rootLabel('', root.id),
+    }
+    if (!sendToHelper(message)) debug('auto-approval notice send failed', { id, tool })
+  }
+
+  function cleanString(value, max) {
+    if (typeof value !== 'string') return ''
+    return value.length > max ? value.slice(0, max) : value
+  }
+
+  function sanitizePresence(payload) {
+    if (!payload || typeof payload !== 'object') return null
+    const clientId = cleanString(payload.clientId, 128)
+    if (!clientId) return null
+    return {
+      clientId,
+      desktop: payload.desktop === true,
+      visible: payload.visible === true,
+      focused: payload.focused === true,
+      activeSessionId: cleanString(payload.activeSessionId, 160),
+      activePanelId: payload.activePanelId === null || payload.activePanelId === undefined
+        ? null
+        : cleanString(payload.activePanelId, 128),
+      receivedAt: Date.now(),
+    }
+  }
+
+  function presenceSignature(presence) {
+    return [
+      presence.visible ? '1' : '0',
+      presence.focused ? '1' : '0',
+      presence.activeSessionId || '',
+      presence.activePanelId ?? '',
+    ].join('|')
+  }
+
+  function latestDesktopPresence() {
+    let latest = null
+    const now = Date.now()
+    for (const presence of presences.values()) {
+      if (!presence.desktop) continue
+      if (now - presence.receivedAt > MAX_PRESENCE_AGE_MS) continue
+      if (!latest || presence.receivedAt > latest.receivedAt) latest = presence
+    }
+    return latest
+  }
+
+  function approvalVisibleNow(root, agentId) {
+    return isViewingTarget(latestDesktopPresence(), targetSessionIds(root && root.id, agentId))
+  }
+
+  function reminderVisibleNow(reminder) {
+    return isViewingTarget(latestDesktopPresence(), reminder.targetSessionIds)
+  }
+
+  function reminderMessage(reminder) {
+    return {
+      type: 'remind',
+      id: reminder.id,
+      kind: reminder.kind,
+      status: reminder.status,
+      tool: reminder.tool || '',
+      reason: reminder.reason,
+      subagent: Boolean(reminder.subagent),
+      sessionPath: reminder.sessionPath || '',
+      sessionLabel: reminder.sessionLabel || '',
+      sessionId: reminder.targetSessionId || '',
+      callId: reminder.callId || '',
+      silent: Boolean(reminder.silent),
+    }
+  }
+
+  function addReminder(reminder) {
+    if (disposed) return ''
+    const id = nextId('m')
+    const record = { ...reminder, id, targetSessionIds: [...(reminder.targetSessionIds || [])] }
+    reminders.set(id, record)
+    if (!ensureHelper()) debug('reminder held until helper is ready', { id, kind: record.kind })
+    else if (!sendToHelper(reminderMessage(record))) debug('reminder send failed', { id, kind: record.kind })
+    debug('reminder added', { id, kind: record.kind, sessionId: record.targetSessionId || '' })
+    return id
+  }
+
+  function removeReminder(id, notify = true) {
+    if (!id || !reminders.has(id)) return false
+    reminders.delete(id)
+    if (notify) sendToHelper({ type: 'cancel', id })
+    return true
+  }
+
+  function resendReminders() {
+    if (disposed) return
+    for (const reminder of reminders.values()) {
+      sendToHelper(reminderMessage(reminder))
+    }
+  }
+
+  function syncRemindersWithPresence() {
+    if (disposed || reminders.size === 0) return
+    if (visibilitySyncRunning) {
+      visibilitySyncAgain = true
+      return
+    }
+    visibilitySyncRunning = true
+    const run = async () => {
+      try {
+        const foreground = await queryForeground()
+        if (foreground !== true || disposed) return
+        for (const reminder of [...reminders.values()]) {
+          if (reminderVisibleNow(reminder)) {
+            debug('reminder cleared because the native view is visible', { id: reminder.id })
+            removeReminder(reminder.id)
+          }
+        }
+      } catch (error) {
+        debug('presence reminder sync failed', String(error && error.stack ? error.stack : error))
+      } finally {
+        visibilitySyncRunning = false
+        if (visibilitySyncAgain) {
+          visibilitySyncAgain = false
+          syncRemindersWithPresence()
+        }
+      }
+    }
+    void run()
+  }
+
+  function handlePresence(payload) {
+    const presence = sanitizePresence(payload)
+    if (!presence) return { command: null }
+    // Start the helper from this Remote request context rather than from
+    // apply(). Approval/reminder event handlers provide the same startup when
+    // no Client is connected.
+    ensureHelper()
+    const now = Date.now()
+    for (const [id, entry] of presences) {
+      if (now - entry.receivedAt > MAX_PRESENCE_AGE_MS) presences.delete(id)
+    }
+    const previous = presences.get(presence.clientId)
+    presences.set(presence.clientId, presence)
+    if (presence.desktop && (!previous || presenceSignature(previous) !== presenceSignature(presence))) {
+      debug('presence changed', {
+        activeSessionId: presence.activeSessionId,
+        activePanelId: presence.activePanelId,
+        visible: presence.visible,
+        focused: presence.focused,
+        count: presences.size,
+      })
+      syncRemindersWithPresence()
+    }
+    let command = null
+    if (presence.desktop && pendingNavigation) {
+      command = pendingNavigation
+      pendingNavigation = null
+    }
+    return { command }
+  }
+
+  function approvalReminder(req, root, options) {
+    const argument = toolCallArguments(req)
+    const reasonText = localizedReason(req)
+    const cleanedReason = argument.detail
+      ? removeDuplicatedToolArguments(reasonText, req.toolName, argument.raw)
+      : reasonText
+    return {
+      kind: 'approval-reminder',
+      status: '等待审批',
+      tool: String(req.toolName || 'unknown'),
+      reason: clip(cleanedReason || '（没有提供理由）', MAX_REASON_CHARS),
+      targetSessionId: String(root.id),
+      targetSessionIds: targetSessionIds(root.id, req.agent && req.agent.id),
+      callId: '',
+      subagent: Boolean(root.subagent),
+      sessionPath: typeof root.cwd === 'string' ? root.cwd : '',
+      sessionLabel: root.cwd ? basename(root.cwd) : rootLabel('', root.id),
+      silent: Boolean(options && options.silent),
+    }
+  }
+
+  function promptReminder(request, root, info) {
+    return {
+      kind: 'prompt',
+      status: info.status,
+      tool: '',
+      reason: info.summary,
+      targetSessionId: String(root.id),
+      targetSessionIds: targetSessionIds(root.id, request.agent && request.agent.id),
+      callId: (request.wait && request.wait.callId) || info.callId || '',
+      subagent: Boolean(root.subagent),
+      sessionPath: typeof root.cwd === 'string' ? root.cwd : '',
+      sessionLabel: root.cwd ? basename(root.cwd) : rootLabel('', root.id),
+      silent: false,
+    }
+  }
+
+  function handleHelperView(message) {
+    const id = typeof message.id === 'string' ? message.id : ''
+    if (!id) return
+    const reminder = reminders.get(id)
+    if (!reminder) return
+    reminders.delete(id)
+    pendingNavigation = {
+      type: 'view',
+      sessionId: reminder.targetSessionId || '',
+      callId: reminder.callId || '',
+    }
+    debug('reminder view requested', { id, sessionId: pendingNavigation.sessionId })
   }
 
   function sessionInfo(agent) {
@@ -364,6 +711,7 @@ export function apply(ctx) {
       case 'ready':
         helperReady = true
         debug('helper ready', message)
+        resendReminders()
         break
       case 'focus': {
         const value = message.dshForeground === true ? true : message.dshForeground === false ? false : null
@@ -376,6 +724,9 @@ export function apply(ctx) {
         if (typeof message.id === 'string') {
           finishOverlay(message.id, { kind: 'answer', decision: message.decision })
         }
+        break
+      case 'view':
+        handleHelperView(message)
         break
       case 'log':
         debug('helper log', String(message.message || ''))
@@ -904,6 +1255,71 @@ export function apply(ctx) {
     void run().catch((error) => debug('task group worker crashed', String(error && error.stack ? error.stack : error)))
   }
 
+  async function handleToolExecute(exec, next) {
+    if (disposed || !exec || !exec.agent || !isComputerUseTool(exec.name)) return next()
+    let rootId = ''
+    let callId = ''
+    try {
+      rootId = String(sessionInfo(exec.agent).id)
+      callId = String(exec.callId || nextId('cua'))
+    } catch (error) {
+      debug('computer-use tracking setup failed', String(error && error.stack ? error.stack : error))
+      return next()
+    }
+    if (!enterComputerUse(callId, rootId)) return next()
+    try {
+      return await next()
+    } finally {
+      leaveComputerUse(callId)
+    }
+  }
+
+  function handleUserQuestion(request, next) {
+    if (disposed || !request || !Array.isArray(request.questions)
+        || !request.agent || !request.agent.session) {
+      return next()
+    }
+    let root
+    let info
+    try {
+      root = sessionInfo(request.agent)
+      info = describeQuestionRequest(request.questions)
+    } catch (error) {
+      debug('user-question setup failed', String(error && error.stack ? error.stack : error))
+      return next()
+    }
+    const pending = Promise.resolve().then(next)
+    let settled = false
+    let reminderId = ''
+    const cleanup = () => {
+      settled = true
+      if (reminderId) removeReminder(reminderId)
+    }
+    pending.then(cleanup, cleanup)
+
+    // Capture the view at arrival. The native card is allowed to be the only
+    // notification only when DSH is in front and already shows this task; a
+    // later task switch does not add a missing reminder.
+    const arrivalPresence = latestDesktopPresence()
+    const arrivalForeground = queryForeground()
+    const decide = async () => {
+      try {
+        const foreground = await arrivalForeground
+        if (settled || disposed) return
+        if (foreground !== true && foreground !== false) return
+        if (foreground === true
+            && isViewingTarget(arrivalPresence, targetSessionIds(root.id, request.agent.id))) {
+          return
+        }
+        reminderId = addReminder(promptReminder(request, root, info))
+      } catch (error) {
+        debug('user-question reminder failed', String(error && error.stack ? error.stack : error))
+      }
+    }
+    void decide()
+    return pending
+  }
+
   async function handleApproval(req, next) {
     if (disposed) return next()
     let delegated = false
@@ -916,18 +1332,61 @@ export function apply(ctx) {
       if (!req || !req.agent || !req.toolName) return delegate()
       if (req.signal && req.signal.aborted) return 'cancelled'
       let root = sessionInfo(req.agent)
+      const modeAtArrival = autoModeAtArrival(runtimeMode, computerUseActiveForRoot(root.id))
+      const argument = toolCallArguments(req)
+      if (modeAtArrival) {
+        const summary = summarizeApprovalArguments(argument.raw, argument.parsed)
+        writeAudit({
+          time: new Date().toISOString(),
+          mode: modeAtArrival,
+          tool: String(req.toolName),
+          action: String(req.toolName),
+          reason: clip(redactForLog(localizedReason(req)), 800),
+          permissionLevel: summary.permissionLevel,
+          summary: summary.summary,
+          rawLength: summary.rawLength,
+          rawHash: summary.rawHash,
+          sessionId: String(root.id),
+          sessionLabel: root.cwd ? basename(root.cwd) : rootLabel('', root.id),
+          callId: req.callId ? String(req.callId) : '',
+        })
+        debug('auto-allow by mode', {
+          mode: modeAtArrival,
+          toolName: req.toolName,
+          rootId: String(root.id),
+        })
+        sendAutoRecord(modeAtArrival, root, req.toolName)
+        return 'allowed-once'
+      }
       if (hasGrant(root.id, req.toolName)) {
         debug('auto-allow by grant', { toolName: req.toolName, rootId: String(root.id) })
         return 'allowed-once'
       }
       const foreground = await queryForeground()
       if (req.signal && req.signal.aborted) return 'cancelled'
-      if (foreground !== false) return delegate()
+      if (foreground !== true && foreground !== false) return delegate()
       root = sessionInfo(req.agent)
       if (hasGrant(root.id, req.toolName)) {
         debug('auto-allow by grant after focus check', { toolName: req.toolName, rootId: String(root.id) })
         return 'allowed-once'
       }
+
+      // DSH is in front: the native approval card is the only answerer. When
+      // another task (or a settings page) hides that card, add a non-blocking
+      // reminder; it never offers answer buttons.
+      if (foreground === true) {
+        delegated = true
+        let reminderId = ''
+        if (!approvalVisibleNow(root, req.agent.id)) {
+          reminderId = addReminder(approvalReminder(req, root, { silent: false }))
+        }
+        try {
+          return await Promise.resolve().then(next)
+        } finally {
+          if (reminderId) removeReminder(reminderId)
+        }
+      }
+
       const overlay = showOverlay(req, root)
       if (!overlay) return delegate()
       claimed = true
@@ -946,7 +1405,16 @@ export function apply(ctx) {
         sendToHelper({ type: 'cancel', id: overlay.id })
         finishOverlay(overlay.id, { kind: 'handoff' })
         if (req.signal && req.signal.aborted) return 'cancelled'
-        return delegate()
+        delegated = true
+        let reminderId = ''
+        if (!approvalVisibleNow(root, req.agent.id)) {
+          reminderId = addReminder(approvalReminder(req, root, { silent: true }))
+        }
+        try {
+          return await Promise.resolve().then(next)
+        } finally {
+          if (reminderId) removeReminder(reminderId)
+        }
       }
       if (result.kind === 'fallback') return delegate()
       if (result.kind === 'cancel') return 'cancelled'
@@ -966,7 +1434,18 @@ export function apply(ctx) {
     }
   }
 
+  try {
+    // Registers the one-method presence Remote; the Client half mounts the
+    // matching strict descriptor and polls it for "open this task" commands.
+    new OverlayPresenceBridge(ctx, handlePresence)
+  } catch (error) {
+    debug('presence bridge registration failed', String(error && error.stack ? error.stack : error))
+  }
+
   ctx.on('approval/request', handleApproval, { prepend: true })
+  ctx.on('user-questions/request', handleUserQuestion, { prepend: true })
+  ctx.on('tools/execute', handleToolExecute, { prepend: true })
+  ctx.on('loader/volatile-update', syncModeFromConfig)
   ctx.on('session/event', handleSessionEvent)
   ctx.on('subagent/start', handleSubagentStart)
   ctx.on('subagent/end', handleSubagentEnd)
@@ -976,6 +1455,11 @@ export function apply(ctx) {
       if (typeof id === 'string' && grants.has(id)) {
         grants.delete(id)
         debug('grants cleared for disposed agent', id)
+      }
+      for (const reminder of [...reminders.values()]) {
+        if (id && reminder.targetSessionIds && reminder.targetSessionIds.includes(String(id))) {
+          removeReminder(reminder.id)
+        }
       }
       const group = typeof id === 'string' ? taskGroups.get(id) : undefined
       if (group) {
@@ -987,8 +1471,10 @@ export function apply(ctx) {
     }
   })
 
+  // The helper is deliberately not started here: this effect runs inside the
+  // HMR activation transaction. It is started lazily from handlePresence or an
+  // approval/reminder event, whose callbacks stay outside that transaction.
   ctx.effect(() => {
-    ensureHelper()
     return () => {
       disposed = true
       for (const id of [...overlayWaiters.keys()]) finishOverlay(id, { kind: 'unload' })
@@ -1000,6 +1486,12 @@ export function apply(ctx) {
       taskGroups.clear()
       childRunRoots.clear()
       sessionCache.clear()
+      activeComputerUseCalls.clear()
+      activeComputerUseRoots.clear()
+      for (const id of [...reminders.keys()]) removeReminder(id, false)
+      reminders.clear()
+      presences.clear()
+      pendingNavigation = null
       const current = child
       if (current) {
         try {
