@@ -1,8 +1,8 @@
 {
-  "name": "@local/dsh-approval-overlay",
-  "version": "1.0.1",
-  "private": true,
+  "name": "dsh-approval-overlay",
+  "version": "1.0.2",
   "description": "Native Windows approval overlay, waiting-for-input reminders, and approval handling modes for DSH Desktop.",
+  "repository": "https://github.com/Vyranka/dsh-approval-overlay",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -20,6 +20,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "icon-180.png",
     "README.md",
     "helper/ApprovalOverlay.exe",
     "helper/ApprovalOverlay.cs",
