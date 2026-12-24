@@ -1,6 +1,6 @@
 {
   "name": "dsh-approval-overlay",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Native Windows approval overlay, waiting-for-input reminders, and approval handling modes for DSH Desktop.",
   "repository": "https://github.com/Vyranka/dsh-approval-overlay",
   "type": "module",
