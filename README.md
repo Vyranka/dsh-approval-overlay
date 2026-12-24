@@ -2,7 +2,7 @@
 
 面向 Windows 的 DSH Desktop 插件：DSH 窗口不在前台时，用原生桌面浮窗显示工具权限审批；DSH 在前台时继续使用页面内审批。插件同时处理任务完成提醒。
 
-当前版本：**v1.0.2** · [发行说明](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.2)
+当前版本：**v1.0.3** · [发行说明](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.3)
 
 ## 功能
 
@@ -45,6 +45,7 @@ node dsh-approval-overlay/tests/notifications.test.mjs
 
 ## 发行
 
+- [v1.0.3](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.3)：修复客户端模块仍按旧包名 `@local/dsh-approval-overlay` 注册导致插件页同步失败的问题；包名改为 `dsh-approval-overlay` 后，客户端 id、桥接描述符和挂载参数统一使用新包名。
 - [v1.0.2](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.2)：市场收录准备——新增 180px PNG 图标、截图清单、npm 包元数据与预构建 tarball；功能与 v1.0.1 一致。
 - [v1.0.1](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.1)：聊天输入框审批模式入口、风险确认与全局持久化；移除桌面顶部实时状态条；保留既有浮窗、提醒、聚合提醒、审计与无托盘行为。
 - [全部发行版](https://github.com/Vyranka/dsh-approval-overlay/releases)
