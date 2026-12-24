@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-approval-overlay',
+  id: 'dsh-approval-overlay',
   factory(require) {
     const React = require('react')
     const ReactDOM = require('react-dom')
@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'approvalOverlaySettings'
     const ENTRY_ID = 'dsh-approval-overlay'
-    const SLOT_KEY = '@local/dsh-approval-overlay#dsh-approval-overlay'
+    const SLOT_KEY = 'dsh-approval-overlay#dsh-approval-overlay'
     const MODES = ['manual', 'computer', 'all']
     const DESKTOP_MARKERS = ['data-windows-titlebar']
 
@@ -997,12 +997,12 @@ button.dsh-approval-composer-trigger:focus-visible { outline: 2px solid var(--ds
     function presenceDescriptor() {
       const textCodec = {
         mode: 'strict',
-        typeSymbol: '@local/dsh-approval-overlay#Presence',
+        typeSymbol: 'dsh-approval-overlay#Presence',
         create: () => ({ parse: value => value }),
         jsonSchema: { type: 'object', additionalProperties: true },
       }
       return {
-        id: '@local/dsh-approval-overlay/approvalOverlayBridge/presence',
+        id: 'dsh-approval-overlay/approvalOverlayBridge/presence',
         service: 'approvalOverlayBridge',
         namespace: 'approvalOverlayBridge',
         method: 'presence',
@@ -1163,7 +1163,7 @@ button.dsh-approval-composer-trigger:focus-visible { outline: 2px solid var(--ds
           let unmount
           try {
             unmount = await ctx.remote.$mount({
-              package: '@local/dsh-approval-overlay',
+              package: 'dsh-approval-overlay',
               descriptors: [presenceDescriptor()],
             })
           } catch (error) {
