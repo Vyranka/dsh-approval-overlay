@@ -1123,7 +1123,7 @@ button.dsh-approval-composer-trigger:focus-visible { outline: 2px solid var(--ds
             // The namespace is installed by our own $mount above, so it is not
             // in this plugin's inject list. Read it by key rather than through
             // ctx.remote, whose generated properties are injection-gated.
-            const namespace = ctx.get('remote.approvalOverlayBridge')
+            const namespace = ctx.get('remote:approvalOverlayBridge')
             if (!namespace || typeof namespace.presence !== 'function') {
               throw new Error('approvalOverlayBridge namespace is unavailable')
             }
