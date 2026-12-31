@@ -1069,6 +1069,24 @@ button.dsh-approval-composer-trigger:focus-visible { outline: 2px solid var(--ds
         let unmountRemote = null
         const clientId = randomClientId()
         const unsubscribe = []
+        let bridgeKey = null
+
+        // DSH 0.4 names associated services `remote:<namespace>` (it still
+        // accepts the old dotted key for now); DSH 0.3 only knows the dotted
+        // form. Try both and remember whichever one this host understands.
+        const getBridgeNamespace = () => {
+          const keys = bridgeKey ? [bridgeKey] : ['remote:approvalOverlayBridge', 'remote.approvalOverlayBridge']
+          for (const key of keys) {
+            try {
+              const namespace = ctx.get(key)
+              if (namespace && typeof namespace.presence === 'function') {
+                bridgeKey = key
+                return namespace
+              }
+            } catch { /* this DSH version does not know this key spelling */ }
+          }
+          return null
+        }
 
         const readPresence = () => {
           let activeSessionId = null
@@ -1123,8 +1141,8 @@ button.dsh-approval-composer-trigger:focus-visible { outline: 2px solid var(--ds
             // The namespace is installed by our own $mount above, so it is not
             // in this plugin's inject list. Read it by key rather than through
             // ctx.remote, whose generated properties are injection-gated.
-            const namespace = ctx.get('remote:approvalOverlayBridge')
-            if (!namespace || typeof namespace.presence !== 'function') {
+            const namespace = getBridgeNamespace()
+            if (!namespace) {
               throw new Error('approvalOverlayBridge namespace is unavailable')
             }
             const result = await namespace.presence(readPresence())

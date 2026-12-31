@@ -2,7 +2,7 @@
 
 面向 Windows 的 DSH Desktop 插件：DSH 窗口不在前台时，用原生桌面浮窗显示工具权限审批；DSH 在前台时继续使用页面内审批。插件同时处理任务完成提醒。
 
-当前版本：**v1.0.4** · [发行说明](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.4)
+当前版本：**v1.0.5** · [发行说明](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.5)
 
 ## 功能
 
@@ -41,10 +41,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File dsh-approval-overlay/helper/
 node dsh-approval-overlay/tests/automation.test.mjs
 node dsh-approval-overlay/tests/approval-format.test.mjs
 node dsh-approval-overlay/tests/notifications.test.mjs
+node dsh-approval-overlay/tests/compat.test.mjs
 ```
 
 ## 发行
 
+- [v1.0.5](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.5)：恢复 DSH 0.3.x 兼容，`engines.dsh` 同时覆盖 `^0.3.0-rc.4` 与 `^0.4.0-rc.2`；Remote 桥接同时尝试 0.4 的 `remote:approvalOverlayBridge` 与旧版的 `remote.approvalOverlayBridge`，并补充双版本兼容测试。
 - [v1.0.4](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.4)：兼容 DSH 0.4.0-rc.2，更新 `engines.dsh` 与 Typert 对等依赖，并将 Remote 关联服务键迁移为 `remote:approvalOverlayBridge`。
 - [v1.0.3](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.3)：修复客户端模块仍按旧包名 `@local/dsh-approval-overlay` 注册导致插件页同步失败的问题；包名改为 `dsh-approval-overlay` 后，客户端 id、桥接描述符和挂载参数统一使用新包名。
 - [v1.0.2](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.2)：市场收录准备——新增 180px PNG 图标、截图清单、npm 包元数据与预构建 tarball；功能与 v1.0.1 一致。
