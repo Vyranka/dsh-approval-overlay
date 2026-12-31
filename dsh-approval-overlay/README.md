@@ -2,7 +2,7 @@
 
 DSH Desktop 的原生 Windows 浮窗插件：处理工具权限审批、在需要人工选择或确认时提醒，并保留任务完成聚合提醒。默认是手动审批；DSH 在前台且目标视图可见时使用原生审批，不在前台时由右下角可交互浮窗处理。
 
-当前版本：**v1.0.5** · [发行说明](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.5)
+当前版本：**v1.0.6** · [发行说明](https://github.com/Vyranka/dsh-approval-overlay/releases/tag/v1.0.6)
 
 只有工具审批会被自动应答。普通选项、澄清问题、方案选择、CUA 会话授权和系统键鼠授权不会被自动作答，只会在需要人工处理时提醒。
 
@@ -115,7 +115,7 @@ node dsh-approval-overlay/tests/compat.test.mjs
 
 ## 组成
 
-- `index.js`：Host 插件。兼容 DSH 0.3.0-rc.4 与 0.4.0-rc.2 同版本线；监听 `approval/request`、`user-questions/request`、`tools/execute`、`loader/volatile-update`、`subagent/start`、`subagent/end`、`session/event`；维护审批模式、电脑操控活动范围、同类授权、等待提醒和任务完成聚合；通过标准输入输出与 helper 通信；通过 `approvalOverlayBridge/presence` Remote 接收桌面页面视图状态并下发「前往」。
+- `index.js`：Host 插件。兼容 DSH 0.2.2-rc.1 至 0.4.x（`engines.dsh: >=0.2.2-rc.1 <0.5.0-0`）；监听 `approval/request`、`user-questions/request`、`tools/execute`、`loader/volatile-update`、`subagent/start`、`subagent/end`、`session/event`；维护审批模式、电脑操控活动范围、同类授权、等待提醒和任务完成聚合；通过标准输入输出与 helper 通信；通过 `approvalOverlayBridge/presence` Remote 接收桌面页面视图状态并下发「前往」。
 - `automation.js`：纯规则模块（模式、工具识别、脱敏、参数摘要、问题分类、可见性和审计记录）。
 - `client.js`：Client 半侧。注册本插件配置区、聊天输入框左下角的审批模式入口、风险确认弹窗和配置读写；在桌面页面上报活动会话/主面板/可见性/焦点，并接收「打开会话」命令。
 - `approval-format.js`：审批正文显示去重，只影响显示，不改权限判断。

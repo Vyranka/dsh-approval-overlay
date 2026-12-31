@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+assert.equal(manifest.engines.dsh, '>=0.2.2-rc.1 <0.5.0-0')
+console.log('PASS engines range spans DSH 0.2.2-rc.1 through 0.4.x')
 
 let loadedModule = null
 const previousWindow = globalThis.window
